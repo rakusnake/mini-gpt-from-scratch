@@ -1,5 +1,6 @@
 /output/
 *.log
 *.bin
+bpe*.json
 
 .DS_Store
