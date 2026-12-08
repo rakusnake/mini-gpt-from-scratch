@@ -1,4 +1,7 @@
-/output/
+output/
+.vscode/
+__pycache__/
+
 *.log
 *.bin
 bpe*.json

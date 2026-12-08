@@ -1,0 +1,108 @@
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+
+class Attention(nn.Module):
+    def __init__(self, d_model, context_len):
+        super().__init__()
+        self.d_model = d_model
+        self.Wk = nn.Linear(d_model, d_model, bias=False)
+        self.Wq = nn.Linear(d_model, d_model, bias=False)
+        self.Wv = nn.Linear(d_model, d_model, bias=False)
+        self.register_buffer("mask", torch.tril(torch.ones((context_len, context_len), dtype=torch.bool)))
+
+    def forward(self, x: torch.Tensor):
+        batch_size, seq_length, d_model = x.shape
+        K = self.Wk(x)
+        Q = self.Wq(x)
+        V = self.Wv(x)
+        scores = Q @ K.transpose(-1, -2) / (self.d_model**0.5)
+        scores = scores.masked_fill(self.mask[:seq_length, :seq_length] == 0, float("-inf"))
+        scores = torch.softmax(scores, dim=-1)
+        output = scores @ V
+        return output
+
+def rotate(x: torch.Tensor):
+    seq_len = x.shape[-2]
+    d_head = x.shape[-1]
+    pair = torch.arange(d_head//2, device=x.device)
+    w = 10000 ** (-2*pair/d_head)
+    idx = torch.arange(seq_len, device=x.device).unsqueeze(-1)
+    even = x[:, :, :, 0::2]
+    odd = x[:, :, :, 1::2]
+    cos = torch.cos(w*idx).to(x.dtype)
+    sin = torch.sin(w*idx).to(x.dtype)
+    new_even = even*cos - odd*sin
+    new_odd = even*sin + odd*cos
+    result = torch.stack([new_even, new_odd], dim=-1).reshape(x.shape)
+    return result
+
+
+class MultiHeadAttention(nn.Module):
+    def __init__(self, d_model, context_len, num_heads):
+        assert d_model % num_heads == 0
+        super().__init__()
+        self.d_model = d_model
+        self.num_heads = num_heads
+        self.d_head = d_model // num_heads
+        self.Wk = nn.Linear(d_model, d_model, bias=False)
+        self.Wq = nn.Linear(d_model, d_model, bias=False)
+        self.Wv = nn.Linear(d_model, d_model, bias=False)
+        self.proj = nn.Linear(d_model, d_model, bias=False)
+        self.register_buffer("mask", torch.tril(torch.ones((context_len, context_len), dtype=torch.bool)))
+
+    def forward(self, x: torch.Tensor):
+        batch_size, seq_length, d_model = x.shape
+        K = self.Wk(x).reshape(batch_size, seq_length, self.num_heads, -1).transpose(1, 2)
+        Q = self.Wq(x).reshape(batch_size, seq_length, self.num_heads, -1).transpose(1, 2)
+        V = self.Wv(x).reshape(batch_size, seq_length, self.num_heads, -1).transpose(1, 2)
+        K = rotate(K)
+        Q = rotate(Q)
+        scores = Q @ K.transpose(-1, -2) / (self.d_head**0.5)
+        scores = scores.masked_fill(self.mask[:seq_length, :seq_length] == 0, float("-inf"))
+        scores = torch.softmax(scores, dim=-1)
+        output = scores @ V
+        output = self.proj(output.transpose(1, 2).reshape(batch_size, seq_length, -1))
+        return output
+
+class MLP(nn.Module):
+    def __init__(self, d_model):
+        super().__init__()
+        self.up_proj = nn.Linear(d_model, 8 * d_model // 3, bias=False)
+        self.gate_proj = nn.Linear(d_model, 8 * d_model // 3, bias=False)
+        self.down_proj = nn.Linear(8 * d_model // 3, d_model, bias=False)
+
+    def forward(self, x: torch.Tensor):
+        return self.down_proj(F.silu(self.gate_proj(x))*self.up_proj(x))
+
+class AttentionBlock(nn.Module):
+    def __init__(self, d_model: int, context_len: int, num_heads: int):
+        super().__init__()
+        self.attn = MultiHeadAttention(d_model, context_len, num_heads)
+        self.ln1 = nn.RMSNorm(d_model)
+        self.ffn = MLP(d_model)
+        self.ln2 = nn.RMSNorm(d_model)
+
+    def forward(self, x: torch.Tensor):
+        x = x+self.attn(self.ln1(x))
+        x = x+self.ffn(self.ln2(x))
+        return x
+
+class Transformer(nn.Module):
+    def __init__(self, d_model: int, context_len: int, num_layers: int, num_heads: int, vocab_size: int):
+        super().__init__()
+        self.d_model = d_model
+        self.context_len = context_len
+        self.emb = nn.Embedding(vocab_size, d_model)
+        self.attn = nn.Sequential(*[AttentionBlock(d_model, context_len, num_heads) for i in range(num_layers)])
+        self.ln = nn.RMSNorm(d_model)
+        self.lm_head = nn.Linear(d_model, vocab_size, bias=False)
+        self.lm_head.weight = self.emb.weight
+
+    def forward(self, x: torch.Tensor):
+        seq_len = x.shape[1]
+        x = self.emb(x)
+        x = self.attn(x)
+        logits = self.lm_head(self.ln(x))
+        return logits
