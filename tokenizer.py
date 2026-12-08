@@ -16,9 +16,16 @@ class BPETokenizer:
             pattern = PATTERN
         self.pattern = pattern
         self.compiled_pattern = re.compile(pattern)
+        self.special_tokens: dict[str, int] = {}       # {"<|eos|>": 512, ...}
+        self.id_to_special: dict[int, bytes] = {}      # {512: b"<|eos|>", ...}
+
 
         self.vocab = [bytes([i]) for i in range(256)]
         self.merges = {}
+
+    @property
+    def vocab_size(self) -> int:
+        return len(self.vocab) + len(self.special_tokens)
 
     def merge_all(self, ids: list[int], pair: tuple[int, int], new_id: int):
         i = 0
@@ -79,7 +86,7 @@ class BPETokenizer:
                 bar.set_postfix(merged=repr(self.vocab[new_id]), refresh=False)
                 bar.update(1)
 
-    def encode(self, data: bytes):
+    def encode(self, data: bytes, show_progress: bool = True):
         text = data.decode("utf-8", errors="ignore")
         if not text:
             return torch.empty(0, dtype=torch.int32)
@@ -87,7 +94,7 @@ class BPETokenizer:
 
         cache: dict[str, list[int]] = {}
         res = array("i")
-        with tqdm(total=max(0, len(text)), desc="BPE 编码", unit="字符", unit_scale=True, mininterval=1.0) as bar:
+        with tqdm(total=max(0, len(text)), desc="BPE 编码", unit="字符", unit_scale=True, mininterval=1.0, disable=not show_progress) as bar:
             for chunk in chunked_text:
                 chunk_str = chunk.group(0)
                 bar.update(len(chunk_str))
@@ -107,7 +114,17 @@ class BPETokenizer:
         return torch.frombuffer(res, dtype=torch.int32)
 
     def decode(self, ids: list[int]):
-        return b"".join(map(lambda id: self.vocab[id], ids))
+        return b"".join(
+            self.id_to_special[i] if i in self.id_to_special else self.vocab[i]
+            for i in ids
+        )
+
+    def add_special_tokens(self, tokens: list[str]):
+        for tok in tokens:
+            if tok not in self.special_tokens:
+                new_id = len(self.vocab) + len(self.special_tokens)
+                self.special_tokens[tok] = new_id
+                self.id_to_special[new_id] = tok.encode("utf-8")
 
 
 def train_and_save_tokenizer(raw, path, vocab_size=512):
@@ -130,4 +147,8 @@ def load_tokenizer(path):
     tokenizer = BPETokenizer(pattern=data.get("pattern"))
     tokenizer.vocab = [bytes.fromhex(token) for token in data["vocab"]]
     tokenizer.merges = {(a, b): token_id for a, b, token_id in data["merges"]}
+    for tok, idx in data.get("special_tokens", {}).items():
+        tokenizer.special_tokens[tok] = idx
+        tokenizer.id_to_special[idx] = tok.encode("utf-8")
+
     return tokenizer

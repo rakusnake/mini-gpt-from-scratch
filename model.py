@@ -106,3 +106,23 @@ class Transformer(nn.Module):
         x = self.attn(x)
         logits = self.lm_head(self.ln(x))
         return logits
+
+    def resize_token_embeddings(self, new_vocab_size: int):
+        old_vocab_size = self.emb.num_embeddings
+        if new_vocab_size == old_vocab_size:
+            return
+
+        device = self.emb.weight.device
+        dtype = self.emb.weight.dtype
+
+        new_emb = nn.Embedding(new_vocab_size, self.d_model, device=device, dtype=dtype)
+        with torch.no_grad():
+            n = min(old_vocab_size, new_vocab_size)
+            new_emb.weight[:n].copy_(self.emb.weight[:n])
+            if new_vocab_size > old_vocab_size:
+                mean_vec = self.emb.weight.mean(dim=0, keepdim=True)
+                new_emb.weight[old_vocab_size:].copy_(mean_vec)
+
+        self.emb = new_emb
+        self.lm_head = nn.Linear(self.d_model, new_vocab_size, bias=False, device=device, dtype=dtype)
+        self.lm_head.weight = self.emb.weight
