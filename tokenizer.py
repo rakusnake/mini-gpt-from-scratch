@@ -5,6 +5,7 @@ from array import array
 import regex as re
 import json
 from pathlib import Path
+from collections import defaultdict
 
 
 PATTERN = r"""'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]++[\r\n]*|\s*[\r\n]|\s+(?!\S)|\s+"""
@@ -39,14 +40,17 @@ class BPETokenizer:
             for chunk, count in chunk_counts.items()
         ]
 
+        stats: Counter[tuple[int, int]] = Counter()
+        pair_to_chunks: dict[tuple[int, int], set[int]] = defaultdict(set)
+
+        for idx, (ids, count) in enumerate(word_freqs):
+            for p in zip(ids, ids[1:]):
+                stats[p] += count
+                pair_to_chunks[p].add(idx)
+
+
         with tqdm(total=max(0, vocab_size-len(self.vocab)), desc="训练 BPE", unit="次合并") as bar:
             while len(self.vocab) < vocab_size:
-                stats = Counter()
-                for ids, count in word_freqs:
-                    pairs = zip(ids, ids[1:])
-                    for pair in pairs:
-                        stats[pair] += count
-
                 if not stats:
                     break
                 pair = max(stats, key=lambda p: stats[p])
@@ -54,10 +58,23 @@ class BPETokenizer:
                 self.merges[pair] = new_id
                 self.vocab.append(self.vocab[pair[0]]+self.vocab[pair[1]])
 
-                word_freqs = [
-                    (self.merge_all(ids, pair, new_id) if pair[0] in ids else ids, count)
-                    for ids, count in word_freqs
-                ]
+                affected = list(pair_to_chunks.pop(pair, ()))
+                for idx in affected:
+                    ids, count = word_freqs[idx]
+
+                    for p in zip(ids, ids[1:]):
+                        stats[p] -= count
+                        if stats[p] <= 0:
+                            stats.pop(p, None)
+                        if p != pair:
+                            pair_to_chunks[p].discard(idx)
+
+                    new_ids = self.merge_all(ids, pair, new_id)
+                    word_freqs[idx] = (new_ids, count)
+
+                    for p in zip(new_ids, new_ids[1:]):
+                        stats[p] += count
+                        pair_to_chunks[p].add(idx)
 
                 bar.set_postfix(merged=repr(self.vocab[new_id]), refresh=False)
                 bar.update(1)
