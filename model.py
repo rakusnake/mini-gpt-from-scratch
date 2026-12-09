@@ -3,26 +3,6 @@ from torch import nn
 from torch.nn import functional as F
 
 
-class Attention(nn.Module):
-    def __init__(self, d_model, context_len):
-        super().__init__()
-        self.d_model = d_model
-        self.Wk = nn.Linear(d_model, d_model, bias=False)
-        self.Wq = nn.Linear(d_model, d_model, bias=False)
-        self.Wv = nn.Linear(d_model, d_model, bias=False)
-        self.register_buffer("mask", torch.tril(torch.ones((context_len, context_len), dtype=torch.bool)))
-
-    def forward(self, x: torch.Tensor):
-        batch_size, seq_length, d_model = x.shape
-        K = self.Wk(x)
-        Q = self.Wq(x)
-        V = self.Wv(x)
-        scores = Q @ K.transpose(-1, -2) / (self.d_model**0.5)
-        scores = scores.masked_fill(self.mask[:seq_length, :seq_length] == 0, float("-inf"))
-        scores = torch.softmax(scores, dim=-1)
-        output = scores @ V
-        return output
-
 def rotate(x: torch.Tensor):
     seq_len = x.shape[-2]
     d_head = x.shape[-1]
@@ -59,10 +39,7 @@ class MultiHeadAttention(nn.Module):
         V = self.Wv(x).reshape(batch_size, seq_length, self.num_heads, -1).transpose(1, 2)
         K = rotate(K)
         Q = rotate(Q)
-        scores = Q @ K.transpose(-1, -2) / (self.d_head**0.5)
-        scores = scores.masked_fill(self.mask[:seq_length, :seq_length] == 0, float("-inf"))
-        scores = torch.softmax(scores, dim=-1)
-        output = scores @ V
+        output = F.scaled_dot_product_attention(Q, K, V, is_causal=True)
         output = self.proj(output.transpose(1, 2).reshape(batch_size, seq_length, -1))
         return output
 
